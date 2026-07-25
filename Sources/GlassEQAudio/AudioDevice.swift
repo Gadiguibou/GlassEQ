@@ -227,6 +227,54 @@ public enum CoreAudioDeviceQuery {
         )
     }
 
+    public static func availableNominalSampleRates(objectID: AudioObjectID) throws -> [ClosedRange<Double>] {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyAvailableNominalSampleRates,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size = UInt32(0)
+        try checkOSStatus(
+            AudioObjectGetPropertyDataSize(objectID, &address, 0, nil, &size),
+            operation: "AudioObjectGetPropertyDataSize(available sample rates)"
+        )
+        guard size % UInt32(MemoryLayout<AudioValueRange>.size) == 0 else {
+            throw AudioDeviceAvailabilityError.invalidDeviceMetadata(
+                objectID,
+                "available sample rate list returned \(size) bytes; expected a multiple of \(MemoryLayout<AudioValueRange>.size)"
+            )
+        }
+        guard size <= maxStreamConfigurationBytes else {
+            throw AudioDeviceAvailabilityError.invalidDeviceMetadata(
+                objectID,
+                "available sample rate list is too large (\(size) bytes)"
+            )
+        }
+
+        let count = Int(size) / MemoryLayout<AudioValueRange>.size
+        guard count > 0 else {
+            return []
+        }
+
+        var ranges = Array(repeating: AudioValueRange(), count: count)
+        try ranges.withUnsafeMutableBufferPointer { buffer in
+            try checkOSStatus(
+                AudioObjectGetPropertyData(objectID, &address, 0, nil, &size, buffer.baseAddress!),
+                operation: "AudioObjectGetPropertyData(available sample rates)"
+            )
+        }
+        return ranges.compactMap { range in
+            guard range.mMinimum.isFinite,
+                  range.mMaximum.isFinite,
+                  range.mMinimum > 0,
+                  range.mMaximum >= range.mMinimum,
+                  range.mMaximum <= maxSampleRate else {
+                return nil
+            }
+            return range.mMinimum...range.mMaximum
+        }
+    }
+
     public static func setNominalSampleRate(_ sampleRate: Double, objectID: AudioObjectID) throws {
         _ = try validatedSampleRate(sampleRate, objectID: objectID)
         var address = AudioObjectPropertyAddress(

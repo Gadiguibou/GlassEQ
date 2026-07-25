@@ -90,10 +90,15 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         var captureIOProcID: AudioDeviceIOProcID?
         var runtime: AudioRuntime?
+        // Effective capture/runtime rate: the tap's native rate, or the output's rate when
+        // the capture aggregate was retargeted for an output that can't run at the tap rate.
         var tapSampleRate: Double = 0
+        var tapNativeSampleRate: Double = 0
+        var captureTargetSampleRate: Double = 0
         var tapChannelCount: Int = 0
         var captureRunning = false
-        // Swappable output half (rebuilt per output device; device forced to the tap rate).
+        // Swappable output half (rebuilt per output device; the device and the capture side
+        // are matched to one rate so the EQ'd stream needs no resampling).
         var outputIOProcID: AudioDeviceIOProcID?
         var activeOutput: AudioOutputDevice?
         var activeProfile: EQProfile?
@@ -828,7 +833,7 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
                 // The capture half (one global muted tap @ the tap rate) is created once and
                 // kept alive across output switches, so dry audio never leaks to a newly
                 // selected device. Only the output half is (re)built for `output`.
-                try ensureCaptureHalfLocked(&state, profile: profile)
+                try ensureCaptureHalfLocked(&state, profile: profile, output: output)
                 return try prepareOutputRebuildLocked(&state, output: output, profile: profile)
             }
             activePreparation = preparation
@@ -879,8 +884,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         if updateDSP(profile: profile) {
             return
         }
-        // Topology-incompatible change: rebuild around the persistent tap (the tap rate is
-        // constant, so start() keeps the capture half and only swaps the DSP graph + output).
+        // Topology-incompatible change: rebuild around the persistent tap (start() keeps the
+        // capture half unless the rate must change, and swaps the DSP graph + output).
         guard let output = control.withLock({ $0.activeOutput }) else {
             return
         }
@@ -994,34 +999,66 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
 
     // MARK: - Capture half (persistent global muted tap @ the tap rate)
 
-    private func ensureCaptureHalfLocked(_ state: inout ControlState, profile: EQProfile) throws {
+    private func ensureCaptureHalfLocked(
+        _ state: inout ControlState,
+        profile: EQProfile,
+        output: AudioOutputDevice
+    ) throws {
         if state.captureRunning, state.runtime != nil {
-            if updateDSPLocked(&state, profile: profile) {
+            let requiredRate = Self.captureSampleRate(
+                tapRate: state.tapNativeSampleRate,
+                outputNominalSampleRate: output.nominalSampleRate,
+                outputAvailableSampleRates: Self.availableSampleRates(for: output)
+            )
+            // Compare against the last attempted target (not the achieved rate) so a failed
+            // aggregate retarget falls back to output pinning without a rebuild loop.
+            if abs(requiredRate - state.captureTargetSampleRate) < 1,
+               updateDSPLocked(&state, profile: profile) {
                 return
             }
-            // Topology-incompatible DSP change: hold a second global muted tap while the
-            // capture half is torn down and recreated, so HAL-level muting never lapses.
+            // Rate change or topology-incompatible DSP change: hold a second global muted tap
+            // while the capture half is torn down and recreated, so HAL-level muting never
+            // lapses.
             try Self.performTopologyRebuild(
                 acquireMuteGuard: { try createTopologyRebuildMuteGuard() }
             ) {
                 stopOutputHalfLocked(&state)
                 stopCaptureHalfLocked(&state)
-                try createCaptureHalfLocked(&state, profile: profile)
+                try createCaptureHalfLocked(&state, profile: profile, output: output)
             }
             return
         }
-        try createCaptureHalfLocked(&state, profile: profile)
+        try createCaptureHalfLocked(&state, profile: profile, output: output)
     }
 
-    private func createCaptureHalfLocked(_ state: inout ControlState, profile: EQProfile) throws {
+    private func createCaptureHalfLocked(
+        _ state: inout ControlState,
+        profile: EQProfile,
+        output: AudioOutputDevice
+    ) throws {
         let tapID = try createSystemTap()
         state.tapID = tapID
 
         let format = try tapStreamFormat(tapID)
-        let tapSampleRate = format.mSampleRate > 0 ? format.mSampleRate : 48_000
+        let tapNativeSampleRate = format.mSampleRate > 0 ? format.mSampleRate : 48_000
         let tapChannelCount = min(max(Int(format.mChannelsPerFrame), 1), 2)
-        state.tapSampleRate = tapSampleRate
+        state.tapNativeSampleRate = tapNativeSampleRate
         state.tapChannelCount = tapChannelCount
+
+        state.aggregateDeviceID = try createPrivateAggregateDevice(tapID: tapID)
+
+        let targetSampleRate = Self.captureSampleRate(
+            tapRate: tapNativeSampleRate,
+            outputNominalSampleRate: output.nominalSampleRate,
+            outputAvailableSampleRates: Self.availableSampleRates(for: output)
+        )
+        state.captureTargetSampleRate = targetSampleRate
+        var tapSampleRate = tapNativeSampleRate
+        if abs(targetSampleRate - tapNativeSampleRate) >= 1,
+           retargetAggregateSampleRate(targetSampleRate, aggregateDeviceID: state.aggregateDeviceID) {
+            tapSampleRate = targetSampleRate
+        }
+        state.tapSampleRate = tapSampleRate
 
         let runtimeBufferFrameSize = Int(Self.maximumRuntimeBufferFrameSize)
         // Low-latency tuning: a 512-frame prime (~11 ms @ 48k) — about 2x the tap's callback
@@ -1042,7 +1079,6 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         state.runtime = runtime
         state.activeProfile = profile
 
-        state.aggregateDeviceID = try createPrivateAggregateDevice(tapID: tapID)
         // Ask the capture aggregate for small callbacks to cut latency (best-effort; not all
         // tap aggregates honor it — if ignored, the prime above still keeps capture safe).
         try? CoreAudioDeviceQuery.setBufferFrameSize(Self.preferredCaptureBufferFrameSize, objectID: state.aggregateDeviceID)
@@ -1074,11 +1110,61 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         state.tapID = AudioObjectID(kAudioObjectUnknown)
         state.runtime = nil
         state.tapSampleRate = 0
+        state.tapNativeSampleRate = 0
+        state.captureTargetSampleRate = 0
         state.tapChannelCount = 0
         state.captureRunning = false
     }
 
-    // MARK: - Output half (swappable; device forced to the tap rate so no resampling)
+    // Some outputs can't run at the tap rate at all: Bluetooth A2DP devices fixed at
+    // 44.1 kHz accept a 48 kHz nominal write but keep streaming at 44.1 kHz, so pinning
+    // them plays everything pitched-down. For those, run the capture side at the output's
+    // rate and leave the output untouched. Unknown support (empty list) preserves pinning.
+    static func captureSampleRate(
+        tapRate: Double,
+        outputNominalSampleRate: Double,
+        outputAvailableSampleRates: [ClosedRange<Double>]
+    ) -> Double {
+        guard tapRate > 0 else {
+            return outputNominalSampleRate > 0 ? outputNominalSampleRate : 48_000
+        }
+        guard outputNominalSampleRate > 0,
+              !outputAvailableSampleRates.isEmpty else {
+            return tapRate
+        }
+        let supportsTapRate = outputAvailableSampleRates.contains { range in
+            range.lowerBound - 1 <= tapRate && tapRate <= range.upperBound + 1
+        }
+        return supportsTapRate ? tapRate : outputNominalSampleRate
+    }
+
+    private static func availableSampleRates(for output: AudioOutputDevice) -> [ClosedRange<Double>] {
+        (try? CoreAudioDeviceQuery.availableNominalSampleRates(objectID: output.id)) ?? []
+    }
+
+    private func retargetAggregateSampleRate(
+        _ sampleRate: Double,
+        aggregateDeviceID: AudioObjectID
+    ) -> Bool {
+        do {
+            try CoreAudioDeviceQuery.setNominalSampleRate(sampleRate, objectID: aggregateDeviceID)
+        } catch {
+            return false
+        }
+        for _ in 0..<3 {
+            if let currentRate = try? CoreAudioDeviceQuery.getFloat64Property(
+                objectID: aggregateDeviceID,
+                selector: kAudioDevicePropertyNominalSampleRate,
+                scope: kAudioObjectPropertyScopeGlobal
+            ), abs(currentRate - sampleRate) < 1 {
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        return false
+    }
+
+    // MARK: - Output half (swappable; output and capture matched to one rate so no resampling)
 
     private func prepareOutputRebuildLocked(
         _ state: inout ControlState,
@@ -1088,7 +1174,8 @@ public final class SystemTapAudioEngine: @unchecked Sendable {
         guard let runtime = state.runtime else {
             throw CoreAudioError(operation: "rebuildOutputHalf(missing runtime)", status: kAudioHardwareNotRunningError)
         }
-        // Match the device to the tap's fixed rate so the EQ'd stream needs no resampling.
+        // The capture side already runs at a rate this output supports; pin the device to it
+        // if it is currently at a different (supported) rate.
         let originalBufferFrameSize = output.bufferFrameSize
         _ = try Self.supportedRuntimeChannelCount(for: output)
         stopOutputHalfLocked(&state)
