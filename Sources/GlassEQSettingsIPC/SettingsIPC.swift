@@ -43,6 +43,7 @@ public struct SettingsAudioMetricsDTO: Codable, Equatable, Sendable {
     public var capturedFrames: UInt64
     public var playedFrames: UInt64
     public var playbackUnderrunFrames: UInt64
+    public var captureOverrunFrames: UInt64
     public var saturatedSamples: UInt64
     public var currentBufferedFrames: Int
     public var maxBufferedFrames: Int
@@ -57,6 +58,7 @@ public struct SettingsAudioMetricsDTO: Codable, Equatable, Sendable {
         case capturedFrames
         case playedFrames
         case playbackUnderrunFrames
+        case captureOverrunFrames
         case saturatedSamples
         case currentBufferedFrames
         case maxBufferedFrames
@@ -72,6 +74,7 @@ public struct SettingsAudioMetricsDTO: Codable, Equatable, Sendable {
         capturedFrames: UInt64 = 0,
         playedFrames: UInt64 = 0,
         playbackUnderrunFrames: UInt64 = 0,
+        captureOverrunFrames: UInt64 = 0,
         saturatedSamples: UInt64 = 0,
         currentBufferedFrames: Int = 0,
         maxBufferedFrames: Int = 0,
@@ -85,6 +88,7 @@ public struct SettingsAudioMetricsDTO: Codable, Equatable, Sendable {
         self.capturedFrames = capturedFrames
         self.playedFrames = playedFrames
         self.playbackUnderrunFrames = playbackUnderrunFrames
+        self.captureOverrunFrames = captureOverrunFrames
         self.saturatedSamples = saturatedSamples
         self.currentBufferedFrames = currentBufferedFrames
         self.maxBufferedFrames = maxBufferedFrames
@@ -102,6 +106,7 @@ public struct SettingsAudioMetricsDTO: Codable, Equatable, Sendable {
             capturedFrames: try container.decodeIfPresent(UInt64.self, forKey: .capturedFrames) ?? 0,
             playedFrames: try container.decodeIfPresent(UInt64.self, forKey: .playedFrames) ?? 0,
             playbackUnderrunFrames: try container.decodeIfPresent(UInt64.self, forKey: .playbackUnderrunFrames) ?? 0,
+            captureOverrunFrames: try container.decodeIfPresent(UInt64.self, forKey: .captureOverrunFrames) ?? 0,
             saturatedSamples: try container.decodeIfPresent(UInt64.self, forKey: .saturatedSamples) ?? 0,
             currentBufferedFrames: try container.decodeIfPresent(Int.self, forKey: .currentBufferedFrames) ?? 0,
             maxBufferedFrames: try container.decodeIfPresent(Int.self, forKey: .maxBufferedFrames) ?? 0,

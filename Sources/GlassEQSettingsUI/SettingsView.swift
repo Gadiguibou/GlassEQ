@@ -1973,6 +1973,7 @@ private struct OutputTab: View {
                     LabeledContent(localized("Captured"), value: localizedInteger(snapshot.metrics.capturedFrames))
                     LabeledContent(localized("Played"), value: localizedInteger(snapshot.metrics.playedFrames))
                     LabeledContent(localized("Underruns"), value: localizedInteger(snapshot.metrics.playbackUnderrunFrames))
+                    LabeledContent(localized("Overruns"), value: localizedInteger(snapshot.metrics.captureOverrunFrames))
                     LabeledContent(localized("Saturated Samples"), value: localizedInteger(snapshot.metrics.saturatedSamples))
                     LabeledContent(localized("Buffered"), value: localizedFrameCount(snapshot.metrics.currentBufferedFrames))
                     LabeledContent(localized("Peak Buffer"), value: localizedFrameCount(snapshot.metrics.maximumPlaybackBufferedFrames))

@@ -272,6 +272,7 @@ extension SettingsAudioMetricsDTO {
             capturedFrames: metrics.capturedFrames,
             playedFrames: metrics.playedFrames,
             playbackUnderrunFrames: metrics.playbackUnderrunFrames,
+            captureOverrunFrames: metrics.captureOverrunFrames,
             saturatedSamples: metrics.saturatedSamples,
             currentBufferedFrames: metrics.currentBufferedFrames,
             maxBufferedFrames: metrics.maxBufferedFrames,

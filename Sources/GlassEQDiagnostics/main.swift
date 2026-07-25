@@ -246,6 +246,7 @@ private func printMetrics(_ metrics: AudioEngineMetrics, sampleRate: Double) {
     print("Captured frames: \(metrics.capturedFrames)")
     print("Played frames: \(metrics.playedFrames)")
     print("Playback underrun frames: \(metrics.playbackUnderrunFrames)")
+    print("Capture overrun frames: \(metrics.captureOverrunFrames)")
     print("Saturated samples: \(metrics.saturatedSamples)")
     print("Buffered frames at stop: \(metrics.currentBufferedFrames)")
     print("Max ring buffered frames: \(metrics.maxBufferedFrames)")
